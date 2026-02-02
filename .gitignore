@@ -1,2 +1,4 @@
 *.mcap
+*.mp4
+*.webm
 /target

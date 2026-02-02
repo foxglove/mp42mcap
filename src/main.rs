@@ -21,15 +21,15 @@ use foxglove::CompressedVideo;
 mod codec;
 use codec::VideoConverter;
 
-/// Convert MP4 files to MCAP format
+/// Convert MP4 or WEBM files to MCAP format
 #[derive(Parser)]
 #[command(name = env!("CARGO_PKG_NAME"))]
 #[command(author = env!("CARGO_PKG_AUTHORS"))]
 #[command(version = env!("CARGO_PKG_VERSION"))]
-#[command(about = "Converts MP4 videos to MCAP", long_about = None)]
+#[command(about = "Converts MP4 or WEBM videos to MCAP", long_about = None)]
 #[command(arg_required_else_help = true)]
 struct Cli {
-    /// Input MP4 file
+    /// Input MP4 or WEBM file
     #[arg(value_name = "INPUT")]
     input: PathBuf,
 
