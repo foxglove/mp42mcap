@@ -6,6 +6,7 @@ use ffmpeg_next as ffmpeg;
 pub enum CodecType {
     H264,
     H265,
+    VP9,
 }
 
 impl CodecType {
@@ -22,6 +23,7 @@ impl CodecType {
         match id {
             ffmpeg::codec::Id::H264 => Ok(CodecType::H264),
             ffmpeg::codec::Id::H265 | ffmpeg::codec::Id::HEVC => Ok(CodecType::H265),
+            ffmpeg::codec::Id::VP9 => Ok(CodecType::VP9),
             other => Err(format!("Unsupported codec {:?}", other).into()),
         }
     }
@@ -30,6 +32,7 @@ impl CodecType {
         match self {
             CodecType::H264 => "h264",
             CodecType::H265 => "h265",
+            CodecType::VP9 => "vp9",
         }
     }
 
@@ -37,6 +40,7 @@ impl CodecType {
         match self {
             CodecType::H264 => "libx264",
             CodecType::H265 => "libx265",
+            CodecType::VP9 => "libvpx-vp9",
         }
     }
 
@@ -57,6 +61,7 @@ impl CodecType {
                         | Self::H265_NAL_SEI
                 )
             }
+            CodecType::VP9 => false, // VP9 doesn't use NAL units
         }
     }
 }
@@ -75,6 +80,15 @@ impl ParameterSets {
         match codec {
             CodecType::H264 => Self::parse_avcc(extradata),
             CodecType::H265 => Self::parse_hvcc(extradata),
+            CodecType::VP9 => Ok(Self::empty()), // VP9 has no parameter sets to prepend
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            vps: Vec::new(),
+            sps: Vec::new(),
+            pps: Vec::new(),
         }
     }
 
@@ -204,25 +218,47 @@ impl ParameterSets {
     }
 
     pub fn write_to(&self, codec: CodecType, buffer: &mut Vec<u8>) {
-        if codec == CodecType::H265 {
-            buffer.extend_from_slice(&self.vps);
+        match codec {
+            CodecType::H264 => {
+                buffer.extend_from_slice(&self.sps);
+                buffer.extend_from_slice(&self.pps);
+            }
+            CodecType::H265 => {
+                buffer.extend_from_slice(&self.vps);
+                buffer.extend_from_slice(&self.sps);
+                buffer.extend_from_slice(&self.pps);
+            }
+            CodecType::VP9 => {} // VP9 has no parameter sets to write
         }
-        buffer.extend_from_slice(&self.sps);
-        buffer.extend_from_slice(&self.pps);
     }
 
     pub fn validate(&self, codec: CodecType) -> Result<(), Box<dyn Error>> {
-        if self.sps.is_empty() || self.pps.is_empty() {
-            return Err("Missing required parameter sets".into());
-        }
-        if codec == CodecType::H265 && self.vps.is_empty() {
-            return Err("Missing required VPS for H.265".into());
+        match codec {
+            CodecType::H264 => {
+                if self.sps.is_empty() || self.pps.is_empty() {
+                    return Err("Missing required parameter sets".into());
+                }
+            }
+            CodecType::H265 => {
+                if self.sps.is_empty() || self.pps.is_empty() {
+                    return Err("Missing required parameter sets".into());
+                }
+                if self.vps.is_empty() {
+                    return Err("Missing required VPS for H.265".into());
+                }
+            }
+            CodecType::VP9 => {} // VP9 has no parameter sets to validate
         }
         Ok(())
     }
 }
 
 pub fn convert_to_annex_b(data: &[u8], codec: CodecType) -> Vec<u8> {
+    // VP9 doesn't use NAL units or Annex B format - pass through as-is
+    if codec == CodecType::VP9 {
+        return data.to_vec();
+    }
+
     let mut converted = Vec::new();
     let mut pos = 0;
 
@@ -237,6 +273,7 @@ pub fn convert_to_annex_b(data: &[u8], codec: CodecType) -> Vec<u8> {
             match codec {
                 CodecType::H264 => data[pos + 4] & 0x1F,
                 CodecType::H265 => (data[pos + 4] >> 1) & 0x3F,
+                CodecType::VP9 => 0, // Won't reach here, but needed for exhaustive match
             }
         } else {
             0
@@ -301,9 +338,14 @@ impl VideoConverter {
 
         // Create binding to extend lifetime of parameters
         let params = video_stream.parameters();
-        let extradata = extract_extradata(&params)?;
-        let parameter_sets = ParameterSets::parse(extradata, codec_type)?;
-        parameter_sets.validate(codec_type)?;
+        let parameter_sets = if codec_type == CodecType::VP9 {
+            ParameterSets::empty()
+        } else {
+            let extradata = extract_extradata(&params)?;
+            let ps = ParameterSets::parse(extradata, codec_type)?;
+            ps.validate(codec_type)?;
+            ps
+        };
 
         let time_base = video_stream.time_base();
 
@@ -430,15 +472,21 @@ mod tests {
             CodecType::from_ffmpeg_id(ffmpeg::codec::Id::HEVC).unwrap(),
             CodecType::H265
         );
-        assert!(CodecType::from_ffmpeg_id(ffmpeg::codec::Id::VP9).is_err());
+        assert_eq!(
+            CodecType::from_ffmpeg_id(ffmpeg::codec::Id::VP9).unwrap(),
+            CodecType::VP9
+        );
+        assert!(CodecType::from_ffmpeg_id(ffmpeg::codec::Id::AV1).is_err());
     }
 
     #[test]
     fn test_codec_type_format_strings() {
         assert_eq!(CodecType::H264.format_str(), "h264");
         assert_eq!(CodecType::H265.format_str(), "h265");
+        assert_eq!(CodecType::VP9.format_str(), "vp9");
         assert_eq!(CodecType::H264.encoder_lib(), "libx264");
         assert_eq!(CodecType::H265.encoder_lib(), "libx265");
+        assert_eq!(CodecType::VP9.encoder_lib(), "libvpx-vp9");
     }
 
     #[test]
@@ -455,6 +503,11 @@ mod tests {
         assert!(CodecType::H265.should_skip_nal(CodecType::H265_NAL_PPS));
         assert!(CodecType::H265.should_skip_nal(CodecType::H265_NAL_SEI));
         assert!(!CodecType::H265.should_skip_nal(1)); // Slice NAL
+
+        // VP9 - no NAL units, never skip anything
+        assert!(!CodecType::VP9.should_skip_nal(0));
+        assert!(!CodecType::VP9.should_skip_nal(1));
+        assert!(!CodecType::VP9.should_skip_nal(255));
     }
 
     #[test]
@@ -486,6 +539,14 @@ mod tests {
             pps: vec![2],
         };
         assert!(invalid_h265.validate(CodecType::H265).is_err());
+
+        // VP9 has no parameter sets - empty is valid
+        let valid_vp9 = ParameterSets {
+            vps: vec![],
+            sps: vec![],
+            pps: vec![],
+        };
+        assert!(valid_vp9.validate(CodecType::VP9).is_ok());
     }
 
     #[test]
@@ -505,6 +566,14 @@ mod tests {
     }
 
     #[test]
+    fn test_convert_to_annex_b_vp9() {
+        // VP9 should pass through unchanged (no NAL units)
+        let input = vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+        let output = convert_to_annex_b(&input, CodecType::VP9);
+        assert_eq!(output, input);
+    }
+
+    #[test]
     fn test_parameter_sets_parse() {
         // Test AVCC parsing (H.264)
         let avcc = vec![
@@ -520,6 +589,16 @@ mod tests {
         assert!(params.vps.is_empty());
         assert!(!params.sps.is_empty());
         assert!(!params.pps.is_empty());
+    }
+
+    #[test]
+    fn test_parameter_sets_parse_vp9() {
+        // VP9 returns empty parameter sets regardless of extradata
+        let vp9_extradata = vec![0x01, 0x02, 0x03, 0x04];
+        let params = ParameterSets::parse(&vp9_extradata, CodecType::VP9).unwrap();
+        assert!(params.vps.is_empty());
+        assert!(params.sps.is_empty());
+        assert!(params.pps.is_empty());
     }
 
     #[test]

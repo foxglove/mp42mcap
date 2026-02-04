@@ -1,6 +1,6 @@
 # mp42mcap
 
-Convert MP4 video files to MCAP format with H.264/H.265 compression.
+Convert MP4 or WEBM video files to MCAP format with H.264/H.265/VP9 compression.
 
 AI wrote this code so no guarantees.
 
@@ -9,12 +9,12 @@ AI wrote this code so no guarantees.
 ```sh
 $ cargo run -- --help
 
-Converts MP4 videos to MCAP
+Converts MP4 or WEBM videos to MCAP
 
 Usage: mp42mcap [OPTIONS] <INPUT> <OUTPUT>
 
 Arguments:
-  <INPUT>   Input MP4 file
+  <INPUT>   Input MP4 or WEBM file
   <OUTPUT>  Output MCAP file
 
 Options:
